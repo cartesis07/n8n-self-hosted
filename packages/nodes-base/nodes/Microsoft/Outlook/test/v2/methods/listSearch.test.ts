@@ -1,6 +1,8 @@
 import { mockDeep } from 'jest-mock-extended';
 import type { ILoadOptionsFunctions } from 'n8n-workflow';
+import { requestPath } from 'n8n-workflow';
 
+import * as utils from '../../../v2/helpers/utils';
 import {
 	searchContacts,
 	searchCalendars,
@@ -11,7 +13,6 @@ import {
 	searchAttachments,
 } from '../../../v2/methods/listSearch';
 import * as transport from '../../../v2/transport';
-import * as utils from '../../../v2/helpers/utils';
 
 jest.mock('../../../v2/transport');
 jest.mock('../../../v2/helpers/utils');
@@ -47,7 +48,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/contacts',
+				requestPath`/contacts`,
 				undefined,
 				{
 					$select: 'id,displayName',
@@ -74,7 +75,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/contacts',
+				requestPath`/contacts`,
 				undefined,
 				{
 					$select: 'id,displayName',
@@ -86,6 +87,22 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 				results: [{ name: 'John Doe', value: 'contact1' }],
 				paginationToken: undefined,
 			});
+		});
+
+		it('should keep quotes in the filter inside the OData literal', async () => {
+			mockTransport.microsoftApiRequest.mockResolvedValue({ value: [] });
+
+			// No spaces: encodeURI percent-encodes those, which would obscure the quoting.
+			await searchContacts.call(mockLoadOptionsFunctions, "a'b");
+
+			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
+				'GET',
+				requestPath`/contacts`,
+				undefined,
+				expect.objectContaining({
+					$filter: "contains(displayName, 'a''b')",
+				}),
+			);
 		});
 
 		it('should handle pagination token', async () => {
@@ -100,7 +117,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'',
+				requestPath``,
 				undefined,
 				undefined,
 				paginationToken,
@@ -123,7 +140,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/calendars',
+				requestPath`/calendars`,
 				undefined,
 				{
 					$select: 'id,name',
@@ -159,7 +176,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/messages',
+				requestPath`/messages`,
 				undefined,
 				{
 					$select: 'id,subject,bodyPreview,webLink',
@@ -197,7 +214,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/messages',
+				requestPath`/messages`,
 				undefined,
 				{
 					$select: 'id,subject,bodyPreview,webLink',
@@ -246,7 +263,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/messages',
+				requestPath`/messages`,
 				undefined,
 				{
 					$select: 'id,subject,bodyPreview,webLink',
@@ -283,7 +300,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/messages',
+				requestPath`/messages`,
 				undefined,
 				{
 					$select: 'id,subject,bodyPreview,webLink',
@@ -325,7 +342,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 			);
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				`/calendars/${calendarId}/events`,
+				requestPath`/calendars/${calendarId}/events`,
 				undefined,
 				{
 					$select: 'id,subject,bodyPreview',
@@ -363,7 +380,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				`/calendars/${calendarId}/events`,
+				requestPath`/calendars/${calendarId}/events`,
 				undefined,
 				{
 					$select: 'id,subject,bodyPreview',
@@ -399,7 +416,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'/mailFolders',
+				requestPath`/mailFolders`,
 				undefined,
 				{
 					$top: 100,
@@ -504,7 +521,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 			);
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				`/messages/${messageId}/attachments`,
+				requestPath`/messages/${messageId}/attachments`,
 				undefined,
 				{
 					$select: 'id,name',
@@ -535,7 +552,7 @@ describe('MicrosoftOutlookV2 - listSearch methods', () => {
 
 			expect(mockTransport.microsoftApiRequest).toHaveBeenCalledWith(
 				'GET',
-				'',
+				requestPath``,
 				undefined,
 				undefined,
 				paginationToken,

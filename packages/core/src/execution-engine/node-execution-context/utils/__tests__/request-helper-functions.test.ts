@@ -15,6 +15,8 @@ import type {
 	Workflow,
 } from 'n8n-workflow';
 import nock from 'nock';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { SecureContextOptions } from 'tls';
 
 import type { ExecutionLifecycleHooks } from '@/execution-engine/execution-lifecycle-hooks';
@@ -31,6 +33,46 @@ import {
 	removeEmptyBody,
 } from '../request-helper-functions';
 import { createFormDataObject } from '../request-helpers/axios-utils';
+
+async function startRecordingProxy() {
+	const receivedUrls: Array<string | undefined> = [];
+	const server = createServer((req, res) => {
+		receivedUrls.push(req.url);
+		res.end('ok');
+	});
+	const host = '127.0.0.1';
+	await new Promise<void>((resolve) => server.listen(0, host, resolve));
+	const { port } = server.address() as AddressInfo;
+
+	return {
+		url: `http://${host}:${port}`,
+		host,
+		port,
+		receivedUrls,
+		close: async () => {
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		},
+	};
+}
+
+type RecordingProxy = Awaited<ReturnType<typeof startRecordingProxy>>;
+
+function useRecordingProxy() {
+	const ref = {} as { proxy: RecordingProxy };
+
+	beforeEach(async () => {
+		nock.restore();
+		ref.proxy = await startRecordingProxy();
+	});
+
+	afterEach(async () => {
+		await ref.proxy.close();
+		nock.activate();
+	});
+
+	return ref;
+}
 
 describe('Request Helper Functions', () => {
 	describe('proxyRequestToAxios', () => {
@@ -153,6 +195,331 @@ describe('Request Helper Functions', () => {
 				});
 			});
 
+			test('should strip authorization and cookie headers on same-host http to https redirect when cross-origin credentials are disabled', async () => {
+				nock('http://api.example.com')
+					.get('/redirect')
+					.reply(301, '', { Location: 'https://api.example.com/test' });
+				nock('https://api.example.com')
+					.get('/test')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'http://api.example.com/redirect',
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const forwardedHeaders = JSON.parse(response.body);
+				expect(forwardedHeaders.authorization).toBeUndefined();
+				expect(forwardedHeaders.cookie).toBeUndefined();
+			});
+
+			test('should strip authorization and cookie headers on https to http downgrade when cross-origin credentials are disabled', async () => {
+				nock('https://api.example.com')
+					.get('/redirect')
+					.reply(301, '', { Location: 'http://api.example.com/test' });
+				nock('http://api.example.com')
+					.get('/test')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'https://api.example.com/redirect',
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const forwardedHeaders = JSON.parse(response.body);
+				expect(forwardedHeaders.authorization).toBeUndefined();
+				expect(forwardedHeaders.cookie).toBeUndefined();
+			});
+
+			test('should strip cookie header on cross-origin redirect even when cross-origin credentials are enabled', async () => {
+				nock(baseUrl).get('/redirect').reply(301, '', { Location: 'https://otherdomain.com/test' });
+				nock('https://otherdomain.com')
+					.get('/test')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: `${baseUrl}/redirect`,
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: true,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const forwardedHeaders = JSON.parse(response.body);
+				expect(forwardedHeaders.authorization).toBe('Bearer secret-token');
+				expect(forwardedHeaders.cookie).toBeUndefined();
+			});
+
+			test('should strip authorization and cookie headers on both hops of an http -> https -> http chain when cross-origin credentials are disabled', async () => {
+				let httpsHopHeaders: Record<string, string | string[] | undefined> | undefined;
+				nock('http://api.example.com')
+					.get('/start')
+					.reply(301, '', { Location: 'https://api.example.com/secure' });
+				nock('https://api.example.com')
+					.get('/secure')
+					.reply(
+						302,
+						function () {
+							httpsHopHeaders = this.req.headers;
+							return '';
+						},
+						{ Location: 'http://api.example.com/downgrade' },
+					);
+				nock('http://api.example.com')
+					.get('/downgrade')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'http://api.example.com/start',
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				expect(httpsHopHeaders).toBeDefined();
+				expect(httpsHopHeaders?.authorization).toBeUndefined();
+				expect(httpsHopHeaders?.cookie).toBeUndefined();
+				const downgradedHeaders = JSON.parse(response.body);
+				expect(downgradedHeaders.authorization).toBeUndefined();
+				expect(downgradedHeaders.cookie).toBeUndefined();
+			});
+
+			test('should strip Basic auth and cookie on both hops of an http -> https -> http chain when cross-origin credentials are disabled', async () => {
+				let httpsHopHeaders: Record<string, string | string[] | undefined> | undefined;
+				nock('http://api.example.com')
+					.get('/start')
+					.reply(301, '', { Location: 'https://api.example.com/secure' });
+				nock('https://api.example.com')
+					.get('/secure')
+					.reply(
+						302,
+						function () {
+							httpsHopHeaders = this.req.headers;
+							return '';
+						},
+						{ Location: 'http://api.example.com/downgrade' },
+					);
+				nock('http://api.example.com')
+					.get('/downgrade')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'http://api.example.com/start',
+					auth: {
+						username: 'testuser',
+						password: 'testpassword',
+					},
+					headers: {
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				expect(httpsHopHeaders).toBeDefined();
+				expect(httpsHopHeaders?.authorization).toBeUndefined();
+				expect(httpsHopHeaders?.cookie).toBeUndefined();
+				const downgradedHeaders = JSON.parse(response.body);
+				expect(downgradedHeaders.authorization).toBeUndefined();
+				expect(downgradedHeaders.cookie).toBeUndefined();
+			});
+
+			test('should strip cookie but keep authorization on http -> https -> http downgrade chain when cross-origin credentials are enabled', async () => {
+				nock('http://api.example.com')
+					.get('/start')
+					.reply(301, '', { Location: 'https://api.example.com/secure' });
+				nock('https://api.example.com')
+					.get('/secure')
+					.reply(302, '', { Location: 'http://api.example.com/downgrade' });
+				nock('http://api.example.com')
+					.get('/downgrade')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'http://api.example.com/start',
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: true,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const downgradedHeaders = JSON.parse(response.body);
+				expect(downgradedHeaders.authorization).toBe('Bearer secret-token');
+				expect(downgradedHeaders.cookie).toBeUndefined();
+			});
+
+			test('should not re-add authorization or cookie on http -> https -> https redirect chain when cross-origin credentials are disabled', async () => {
+				nock('http://api.example.com')
+					.get('/start')
+					.reply(301, '', { Location: 'https://api.example.com/mid' });
+				nock('https://api.example.com')
+					.get('/mid')
+					.reply(302, '', { Location: 'https://api.example.com/final' });
+				nock('https://api.example.com')
+					.get('/final')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'http://api.example.com/start',
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const finalHeaders = JSON.parse(response.body);
+				expect(finalHeaders.authorization).toBeUndefined();
+				expect(finalHeaders.cookie).toBeUndefined();
+			});
+
+			test('should not re-add credentials on http -> https -> http -> https chain after downgrade', async () => {
+				nock('http://api.example.com')
+					.get('/start')
+					.reply(301, '', { Location: 'https://api.example.com/secure' });
+				nock('https://api.example.com')
+					.get('/secure')
+					.reply(302, '', { Location: 'http://api.example.com/downgrade' });
+				nock('http://api.example.com')
+					.get('/downgrade')
+					.reply(302, '', { Location: 'https://api.example.com/reupgrade' });
+				nock('https://api.example.com')
+					.get('/reupgrade')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'http://api.example.com/start',
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const finalHeaders = JSON.parse(response.body);
+				expect(finalHeaders.authorization).toBeUndefined();
+				expect(finalHeaders.cookie).toBeUndefined();
+			});
+
+			test('should strip authorization and cookie headers on cross-origin subdomain redirect when cross-origin credentials are disabled', async () => {
+				nock('https://example.com')
+					.get('/start')
+					.reply(302, '', { Location: 'https://sub.example.com/target' });
+				nock('https://sub.example.com')
+					.get('/target')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'https://example.com/start',
+					headers: {
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const finalHeaders = JSON.parse(response.body);
+				expect(finalHeaders.authorization).toBeUndefined();
+				expect(finalHeaders.cookie).toBeUndefined();
+			});
+
+			test('should strip authorization and cookie headers on relative redirect to a different host via Host header when cross-origin credentials are disabled', async () => {
+				nock('https://example.com').get('/start').reply(302, '', { Location: '/target' });
+				nock('https://sub.example.com')
+					.get('/target')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'https://example.com/start',
+					headers: {
+						Host: 'sub.example.com',
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: false,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const finalHeaders = JSON.parse(response.body);
+				expect(finalHeaders.authorization).toBeUndefined();
+				expect(finalHeaders.cookie).toBeUndefined();
+			});
+
+			test('should keep cookie and authorization on relative redirect to a subdomain via Host header when cross-origin credentials are enabled', async () => {
+				nock('https://example.com').get('/start').reply(302, '', { Location: '/target' });
+				nock('https://sub.example.com')
+					.get('/target')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const response = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: 'https://example.com/start',
+					headers: {
+						Host: 'sub.example.com',
+						Authorization: 'Bearer secret-token',
+						Cookie: 'session=abc123',
+					},
+					sendCredentialsOnCrossOriginRedirect: true,
+					resolveWithFullResponse: true,
+				});
+
+				expect(response.statusCode).toBe(200);
+				const finalHeaders = JSON.parse(response.body);
+				expect(finalHeaders.authorization).toBe('Bearer secret-token');
+				expect(finalHeaders.cookie).toBe('session=abc123');
+			});
+
 			test('should not follow redirects when configured', async () => {
 				nock(baseUrl)
 					.get('/redirect')
@@ -166,6 +533,88 @@ describe('Request Helper Functions', () => {
 						followRedirect: false,
 					}),
 				).rejects.toThrowError(expect.objectContaining({ statusCode: 301 }));
+			});
+		});
+
+		describe('domain allowlist', () => {
+			test('should block a URL that is not in allowedDomains', async () => {
+				const scope = nock(baseUrl).get('/test').reply(200, 'ok');
+
+				await expect(
+					proxyRequestToAxios(workflow, additionalData, node, {
+						url: `${baseUrl}/test`,
+						allowedDomains: 'other.com',
+					}),
+				).rejects.toThrow('Domain not allowed');
+
+				expect(scope.isDone()).toBe(false);
+				nock.cleanAll();
+			});
+
+			test('should show only the host in the error message', async () => {
+				const error = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: `${baseUrl}/path-value?inline=query-value`,
+					qs: { api_key: 'param-value' },
+					allowedDomains: 'other.com',
+				}).catch((e: Error) => e);
+
+				expect(error.message).toContain('restricted from accessing example.de.');
+				expect(error.message).not.toMatch(/path-value|query-value|param-value/);
+			});
+
+			test('should show only the proxy host in the error message', async () => {
+				const error = await proxyRequestToAxios(workflow, additionalData, node, {
+					url: `${baseUrl}/test`,
+					proxy: 'http://user:proxy-password@proxy.test:8080',
+					allowedDomains: 'example.de',
+				}).catch((e: Error) => e);
+
+				expect(error.message).toContain('restricted from accessing proxy.test:8080.');
+				expect(error.message).not.toContain('proxy-password');
+			});
+
+			test.each([['example.de'], [undefined]])(
+				'should allow the URL when allowedDomains is %s',
+				async (allowedDomains) => {
+					nock(baseUrl).get('/test').reply(200, 'ok');
+
+					const response = await proxyRequestToAxios(workflow, additionalData, node, {
+						url: `${baseUrl}/test`,
+						allowedDomains,
+					});
+
+					expect(response).toEqual('ok');
+				},
+			);
+
+			describe('with a proxy', () => {
+				const ref = useRecordingProxy();
+
+				test('should block a proxy that is not in allowedDomains', async () => {
+					await expect(
+						proxyRequestToAxios(workflow, additionalData, node, {
+							url: 'http://example.de/test',
+							proxy: ref.proxy.url,
+							allowedDomains: 'example.de',
+						}),
+					).rejects.toThrow('Domain not allowed');
+
+					expect(ref.proxy.receivedUrls).toHaveLength(0);
+				});
+
+				test.each([['example.de, 127.0.0.1'], [undefined]])(
+					'should use the proxy when allowedDomains is %s',
+					async (allowedDomains) => {
+						const response = await proxyRequestToAxios(workflow, additionalData, node, {
+							url: 'http://example.de/test',
+							proxy: ref.proxy.url,
+							allowedDomains,
+						});
+
+						expect(response).toEqual('ok');
+						expect(ref.proxy.receivedUrls).toEqual(['http://example.de/test']);
+					},
+				);
 			});
 		});
 	});
@@ -767,6 +1216,95 @@ describe('Request Helper Functions', () => {
 
 		beforeEach(() => {
 			nock.cleanAll();
+		});
+
+		describe('with a proxy', () => {
+			const ref = useRecordingProxy();
+
+			test('should block a proxy that is not in allowedDomains', async () => {
+				await expect(
+					httpRequest({
+						method: 'GET',
+						url: 'http://example.com/users',
+						proxy: { host: ref.proxy.host, port: ref.proxy.port },
+						allowedDomains: 'example.com',
+					}),
+				).rejects.toThrow('Domain not allowed');
+
+				expect(ref.proxy.receivedUrls).toHaveLength(0);
+			});
+
+			test.each([['example.com, 127.0.0.1'], [undefined]])(
+				'should use the proxy when allowedDomains is %s',
+				async (allowedDomains) => {
+					const response = await httpRequest({
+						method: 'GET',
+						url: 'http://example.com/users',
+						proxy: { host: ref.proxy.host, port: ref.proxy.port },
+						allowedDomains,
+					});
+
+					expect(response).toEqual('ok');
+					expect(ref.proxy.receivedUrls).toEqual(['http://example.com/users']);
+				},
+			);
+		});
+
+		test.each([
+			['https://example.com', 'https://sub.example.com', true],
+			['http://example.com', 'https://example.com', true],
+			['https://example.com', 'https://otherdomain.com', false],
+			['https://example.com', 'http://example.com', false],
+			['https://example.com', 'https://example.com:8443', false],
+		] as const)(
+			'should follow 1.x header rules from %s to %s when forwarding is enabled',
+			async (from, to, keepHeaders) => {
+				nock(from)
+					.get('/start')
+					.reply(302, '', { Location: `${to}/end` });
+				nock(to)
+					.get('/end')
+					.reply(200, function () {
+						return this.req.headers;
+					});
+
+				const result = await httpRequest({
+					method: 'GET',
+					url: `${from}/start`,
+					headers: { authorization: 'Bearer test', cookie: 'sid=test', 'X-Trace-Id': '123' },
+					sendCredentialsOnCrossOriginRedirect: true,
+				});
+
+				expect(result).toHaveProperty('x-trace-id', '123');
+				if (keepHeaders) {
+					expect(result).toMatchObject({ authorization: 'Bearer test', cookie: 'sid=test' });
+				} else {
+					expect(result).not.toHaveProperty('authorization');
+					expect(result).not.toHaveProperty('cookie');
+				}
+			},
+		);
+
+		test('should not restore dropped headers on a later subdomain redirect', async () => {
+			nock(baseUrl).get('/start').reply(302, '', { Location: 'https://otherdomain.com/mid' });
+			nock('https://otherdomain.com')
+				.get('/mid')
+				.reply(302, '', { Location: 'https://sub.otherdomain.com/end' });
+			nock('https://sub.otherdomain.com')
+				.get('/end')
+				.reply(200, function () {
+					return this.req.headers;
+				});
+
+			const result = await httpRequest({
+				method: 'GET',
+				url: `${baseUrl}/start`,
+				headers: { authorization: 'Bearer test', cookie: 'sid=test' },
+				sendCredentialsOnCrossOriginRedirect: true,
+			});
+
+			expect(result).not.toHaveProperty('authorization');
+			expect(result).not.toHaveProperty('cookie');
 		});
 
 		test('should make a simple GET request', async () => {

@@ -3,6 +3,7 @@ import {
 	STARTING_NODES,
 	WORKFLOW_REACTIVATE_INITIAL_TIMEOUT,
 	WORKFLOW_REACTIVATE_MAX_TIMEOUT,
+	WORKFLOW_REACTIVATE_STABLE_PERIOD,
 } from '@/constants';
 import { Logger } from '@n8n/backend-common';
 import { WorkflowsConfig } from '@n8n/config';
@@ -41,13 +42,16 @@ import {
 	UnexpectedError,
 	ensureError,
 	createRunExecutionData,
+	UserError,
 } from 'n8n-workflow';
 import { strict } from 'node:assert';
 
 import { ActivationErrorsService } from '@/activation-errors.service';
 import { ActiveExecutions } from '@/active-executions';
+import { TriggerCredentialAccessError } from '@/errors/trigger-credential-access.error';
 import { executeErrorWorkflow } from '@/execution-lifecycle/execute-error-workflow';
 import { ExecutionService } from '@/executions/execution.service';
+import { CredentialsPermissionChecker } from '@/executions/pre-execution-checks';
 import { ExternalHooks } from '@/external-hooks';
 import { NodeTypes } from '@/node-types';
 import { Publisher } from '@/scaling/pubsub/publisher.service';
@@ -68,9 +72,18 @@ interface QueuedActivation {
 	workflowData: IWorkflowDb;
 }
 
+/** The wait before the last reactivation attempt, so a quick failure continues the backoff. */
+interface RecentReactivation {
+	lastTimeout: number;
+	/** When the activation call returned. Unset while it still runs. */
+	activatedAt?: number;
+}
+
 @Service()
 export class ActiveWorkflowManager {
 	private queuedActivations: Record<WorkflowId, QueuedActivation> = {};
+
+	private readonly recentReactivations = new Map<WorkflowId, RecentReactivation>();
 
 	constructor(
 		private readonly logger: Logger,
@@ -90,6 +103,7 @@ export class ActiveWorkflowManager {
 		private readonly publisher: Publisher,
 		private readonly workflowsConfig: WorkflowsConfig,
 		private readonly workflowPushNotifier: WorkflowPushNotifier,
+		private readonly credentialsPermissionChecker: CredentialsPermissionChecker,
 	) {
 		this.logger = this.logger.scoped(['workflow-activation']);
 	}
@@ -502,6 +516,17 @@ export class ActiveWorkflowManager {
 				});
 			}
 		} catch (error) {
+			// A credential refusal holds until someone changes the credential access:
+			// no fault report, no error workflow and no retry, or every restart alerts.
+			if (error instanceof TriggerCredentialAccessError) {
+				this.logger.warn(
+					`Activation of ${formatWorkflow(dbWorkflow)} blocked by credential access`,
+					{ workflowId: dbWorkflow.id },
+				);
+
+				return;
+			}
+
 			this.errorReporter.error(error);
 			this.logger.error(
 				`Issue on initial workflow activation try of ${formatWorkflow(dbWorkflow)} (startup)`,
@@ -641,6 +666,8 @@ export class ActiveWorkflowManager {
 				);
 			}
 
+			await this.checkTriggerCredentialAccess(dbWorkflow.id, nodes);
+
 			const additionalData = await WorkflowExecuteAdditionalData.getBase({
 				workflowId: workflow.id,
 			});
@@ -688,6 +715,20 @@ export class ActiveWorkflowManager {
 		await this.workflowStaticDataService.saveStaticData(workflow);
 
 		return added;
+	}
+
+	/**
+	 * Checks the nodes of the active version with the check that a run uses.
+	 * All nodes, not only triggers: a trigger can load its sub-nodes, with their
+	 * credentials, in the webhook phase.
+	 */
+	private async checkTriggerCredentialAccess(workflowId: WorkflowId, nodes: INode[]) {
+		try {
+			await this.credentialsPermissionChecker.check(workflowId, nodes);
+		} catch (error) {
+			if (error instanceof UserError) throw new TriggerCredentialAccessError(error);
+			throw error;
+		}
 	}
 
 	@OnPubSubEvent('display-workflow-activation', { instanceType: 'main' })
@@ -854,11 +895,35 @@ export class ActiveWorkflowManager {
 				workflowId,
 				workflowName,
 			});
+			const queuedActivation = this.queuedActivations[workflowId];
+			if (!queuedActivation) return;
+			const attempt: RecentReactivation = {
+				lastTimeout: queuedActivation.lastTimeout,
+			};
+			this.recentReactivations.set(workflowId, attempt);
 			try {
 				await this.add(workflowId, activationMode, workflowData);
 			} catch (error) {
+				if (
+					this.queuedActivations[workflowId] !== queuedActivation ||
+					this.recentReactivations.get(workflowId) !== attempt
+				) {
+					return;
+				}
+
+				// A credential refusal holds until someone changes the credential access:
+				// no fault report, and leave the queue rather than retrying forever.
+				if (error instanceof TriggerCredentialAccessError) {
+					this.logger.warn(`Activation of workflow "${workflowId}" blocked by credential access`, {
+						workflowId,
+					});
+					this.removeQueuedWorkflowActivation(workflowId);
+					this.recentReactivations.delete(workflowId);
+					return;
+				}
+
 				this.errorReporter.error(error);
-				let lastTimeout = this.queuedActivations[workflowId].lastTimeout;
+				let lastTimeout = queuedActivation.lastTimeout;
 				if (lastTimeout < WORKFLOW_REACTIVATE_MAX_TIMEOUT) {
 					lastTimeout = Math.min(lastTimeout * 2, WORKFLOW_REACTIVATE_MAX_TIMEOUT);
 				}
@@ -874,10 +939,11 @@ export class ActiveWorkflowManager {
 					},
 				);
 
-				this.queuedActivations[workflowId].lastTimeout = lastTimeout;
-				this.queuedActivations[workflowId].timeout = setTimeout(retryFunction, lastTimeout);
+				queuedActivation.lastTimeout = lastTimeout;
+				queuedActivation.timeout = setTimeout(retryFunction, lastTimeout);
 				return;
 			}
+			if (this.recentReactivations.get(workflowId) === attempt) attempt.activatedAt = Date.now();
 			this.logger.info(`Activation of workflow "${workflowName}" (${workflowId}) was successful!`, {
 				workflowId,
 				workflowName,
@@ -888,12 +954,35 @@ export class ActiveWorkflowManager {
 		// multiple run in parallel
 		this.removeQueuedWorkflowActivation(workflowId);
 
+		const initialTimeout = this.getReactivationTimeout(workflowId);
 		this.queuedActivations[workflowId] = {
 			activationMode,
-			lastTimeout: WORKFLOW_REACTIVATE_INITIAL_TIMEOUT,
-			timeout: setTimeout(retryFunction, WORKFLOW_REACTIVATE_INITIAL_TIMEOUT),
+			lastTimeout: initialTimeout,
+			timeout: setTimeout(retryFunction, initialTimeout),
 			workflowData,
 		};
+	}
+
+	/**
+	 * A trigger that fails again soon after a successful reactivation continues the backoff
+	 * instead of starting over, or a trigger that dies right after it connects is retried
+	 * every second without end. The backoff starts over once the trigger has stayed up for
+	 * `WORKFLOW_REACTIVATE_STABLE_PERIOD` after its activation call returned.
+	 */
+	private getReactivationTimeout(workflowId: WorkflowId) {
+		const recent = this.recentReactivations.get(workflowId);
+		if (!recent) return WORKFLOW_REACTIVATE_INITIAL_TIMEOUT;
+
+		const { activatedAt } = recent;
+		if (
+			activatedAt !== undefined &&
+			Date.now() - activatedAt >= WORKFLOW_REACTIVATE_STABLE_PERIOD
+		) {
+			this.recentReactivations.delete(workflowId);
+			return WORKFLOW_REACTIVATE_INITIAL_TIMEOUT;
+		}
+
+		return Math.min(recent.lastTimeout * 2, WORKFLOW_REACTIVATE_MAX_TIMEOUT);
 	}
 
 	/**
@@ -913,6 +1002,7 @@ export class ActiveWorkflowManager {
 		for (const workflowId in this.queuedActivations) {
 			this.removeQueuedWorkflowActivation(workflowId);
 		}
+		this.recentReactivations.clear();
 	}
 
 	/**
@@ -955,6 +1045,7 @@ export class ActiveWorkflowManager {
 		if (this.queuedActivations[workflowId] !== undefined) {
 			this.removeQueuedWorkflowActivation(workflowId);
 		}
+		this.recentReactivations.delete(workflowId);
 
 		// if it's active in memory then it's a trigger
 		// so remove from list of actives workflows
@@ -966,6 +1057,7 @@ export class ActiveWorkflowManager {
 		workflowId,
 	}: PubSubCommandMap['remove-triggers-and-pollers']) {
 		await this.removeActivationError(workflowId);
+		this.recentReactivations.delete(workflowId);
 		await this.removeWorkflowTriggersAndPollers(workflowId);
 
 		await this.workflowPushNotifier.notify(workflowId, {

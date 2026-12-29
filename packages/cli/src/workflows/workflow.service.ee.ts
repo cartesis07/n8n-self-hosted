@@ -23,6 +23,7 @@ import { hasGlobalScope } from '@n8n/permissions';
 import { In, type EntityManager } from '@n8n/typeorm';
 import type { INode, IWorkflowBase, WorkflowId } from 'n8n-workflow';
 import {
+	isExpression,
 	isNodeWithWorkflowSelector,
 	jsonParse,
 	NodeOperationError,
@@ -38,8 +39,10 @@ import { CredentialsFinderService } from '@/credentials/credentials-finder.servi
 import { CredentialsService } from '@/credentials/credentials.service';
 import { EnterpriseCredentialsService } from '@/credentials/credentials.service.ee';
 import { BadRequestError } from '@/errors/response-errors/bad-request.error';
+import { ForbiddenError } from '@/errors/response-errors/forbidden.error';
 import { NotFoundError } from '@/errors/response-errors/not-found.error';
 import { TransferWorkflowError } from '@/errors/response-errors/transfer-workflow.error';
+import { TriggerCredentialAccessError } from '@/errors/trigger-credential-access.error';
 import { UninspectableSubworkflowSourceError } from '@/errors/uninspectable-subworkflow-source.error';
 import { FolderService } from '@/services/folder.service';
 import { OwnershipService } from '@/services/ownership.service';
@@ -47,7 +50,7 @@ import { ProjectService } from '@/services/project.service.ee';
 
 /**
  * Database workflows use their own project permissions at runtime.
- * Parameter workflows contain JSON we can inspect before saving.
+ * Parameter workflows can be inspected before saving when their JSON is fixed text.
  */
 const INSPECTABLE_SUBWORKFLOW_SOURCES = new Set(['database', 'parameter']);
 
@@ -161,19 +164,19 @@ export class EnterpriseWorkflowService {
 		allowedCredentials: CredentialsEntity[],
 		user: User,
 	) {
-		workflow.nodes.forEach((node) => {
-			if (!node.credentials) {
-				return;
-			}
-			Object.keys(node.credentials).forEach((credentialType) => {
-				const credentialId = node.credentials?.[credentialType].id;
-				if (credentialId === undefined) return;
-				const matchedCredential = allowedCredentials.find(({ id }) => id === credentialId);
-				if (!matchedCredential) {
-					throw new UserError('The workflow contains credentials that you do not have access to');
-				}
-			});
-		});
+		// Reuse the shared collector so inline sub-workflow credentials (Execute
+		// Sub-workflow, Workflow Tool, Workflow Retriever) and unresolved name-only
+		// references are inspected too, keeping this check aligned with the update path.
+		// Uninspectable sources are handled below, so they are allowed here.
+		const allowedCredentialIds = allowedCredentials.map(({ id }) => id);
+		const inaccessibleNodes = this.getNodesWithInaccessibleCreds(
+			workflow,
+			allowedCredentialIds,
+			true,
+		);
+		if (inaccessibleNodes.length > 0) {
+			throw new UserError('The workflow contains credentials that you do not have access to');
+		}
 
 		if (this.canUseEveryCredential(user)) return;
 		const blockedNode = workflow.nodes.find(
@@ -302,8 +305,10 @@ export class EnterpriseWorkflowService {
 	}
 
 	/**
-	 * Get all nodes in a workflow where the node credential is not accessible to the user,
-	 * or where a sub-workflow is loaded only at run time and cannot be inspected.
+	 * Get all nodes in a workflow whose credentials the user cannot use: a
+	 * referenced credential id is not accessible, the node carries a credential
+	 * reference without an id, or a sub-workflow is loaded only at run time and
+	 * cannot be inspected. Inline sub-workflow credentials are included.
 	 */
 	getNodesWithInaccessibleCreds(
 		workflow: IWorkflowBase,
@@ -314,8 +319,9 @@ export class EnterpriseWorkflowService {
 			return [];
 		}
 		return workflow.nodes.filter((node) => {
-			const { ids, hasUninspectableSource } = this.getNodeCredentialRefs(node);
+			const { ids, hasUnresolved, hasUninspectableSource } = this.getNodeCredentialRefs(node);
 			return (
+				hasUnresolved ||
 				(hasUninspectableSource && !allowUninspectableSource) ||
 				ids.some((credId) => !userCredIds.includes(credId))
 			);
@@ -323,11 +329,14 @@ export class EnterpriseWorkflowService {
 	}
 
 	/**
-	 * Collect every credential id a node references. Besides the node's own
+	 * Collect the credential references a node uses. Besides the node's own
 	 * `credentials`, a node with an inline workflow selector (Execute
 	 * Sub-workflow, Workflow Tool, Workflow Retriever) embeds a whole workflow —
 	 * including its nodes' credentials — inside its `workflowJson` string
-	 * parameter, so those references are parsed out and returned as well.
+	 * parameter, so those references are walked as well.
+	 *
+	 * Returns `ids` (credential ids) and `hasUnresolved` (a credential reference
+	 * carrying no id, i.e. only a name).
 	 * `hasUninspectableSource` marks a sub-workflow that is loaded only at run
 	 * time (URL, local file, expression), so it has no references to inspect.
 	 *
@@ -340,9 +349,11 @@ export class EnterpriseWorkflowService {
 	 */
 	private getNodeCredentialRefs(node: INode): {
 		ids: string[];
+		hasUnresolved: boolean;
 		hasUninspectableSource: boolean;
 	} {
 		const ids: string[] = [];
+		let hasUnresolved = false;
 		let hasUninspectableSource = false;
 		const stack: INode[] = [node];
 
@@ -352,7 +363,11 @@ export class EnterpriseWorkflowService {
 			if (current.credentials) {
 				for (const nodeCred of Object.values(current.credentials)) {
 					const id = nodeCred.id?.toString();
-					if (id) ids.push(id);
+					if (id) {
+						ids.push(id);
+					} else if (nodeCred.id === null || nodeCred.id === '') {
+						hasUnresolved = true;
+					}
 				}
 			}
 
@@ -362,7 +377,7 @@ export class EnterpriseWorkflowService {
 			}
 		}
 
-		return { ids, hasUninspectableSource };
+		return { ids, hasUnresolved, hasUninspectableSource };
 	}
 
 	/**
@@ -371,14 +386,21 @@ export class EnterpriseWorkflowService {
 	private hasUninspectableSubworkflowSource(node: INode): boolean {
 		const source = node.parameters?.source;
 		if (source === undefined) return false;
-		return !(typeof source === 'string' && INSPECTABLE_SUBWORKFLOW_SOURCES.has(source));
+		if (!(typeof source === 'string' && INSPECTABLE_SUBWORKFLOW_SOURCES.has(source))) return true;
+		if (source !== 'parameter') return false;
+
+		// A missing value falls back to the empty default. Runtime parsing turns an array into text.
+		const workflowJson = node.parameters?.workflowJson;
+		const isFixedText =
+			workflowJson === undefined ||
+			(typeof workflowJson === 'string' && !isExpression(workflowJson));
+		return !isFixedText;
 	}
 
 	/**
 	 * Parse the nodes of an inline sub-workflow passed as the `workflowJson`
-	 * parameter of a workflow-selector node. Non-string or unparseable values
-	 * reference no resolvable credentials and yield no nodes (the node would fail
-	 * at run time).
+	 * parameter of a workflow-selector node. Unparseable text yields no nodes
+	 * because the node fails at run time. Other values are uninspectable sources.
 	 */
 	private getInlineWorkflowNodes(workflowJson: unknown): INode[] {
 		if (typeof workflowJson !== 'string') return [];
@@ -531,14 +553,15 @@ export class EnterpriseWorkflowService {
 		const activeWorkflows = workflows.filter((x) => this.isActiveWorkflow(x));
 
 		// 3. get destination project
+		// A folder move also creates folders in the destination, so it needs `folder:create` there too.
 		const destinationProject = await this.projectService.getProjectWithScope(
 			user,
 			destinationProjectId,
-			['workflow:create'],
+			['workflow:create', 'folder:create'],
 		);
 		NotFoundError.isDefinedAndNotNull(
 			destinationProject,
-			`Could not find project with the id "${destinationProjectId}". Make sure you have the permission to create workflows in it.`,
+			`Could not find project with the id "${destinationProjectId}". Make sure you have the permission to create workflows and folders in it.`,
 		);
 
 		// 4. checks
@@ -551,6 +574,18 @@ export class EnterpriseWorkflowService {
 		}
 
 		await this.folderRepository.findOneOrFailFolderInProject(sourceFolderId, sourceProjectId);
+
+		// Moving a folder moves its workflows, so the user needs `workflow:move` on each of them.
+		// No project filter: the scope comes from the project that owns each workflow.
+		const movableWorkflows = await this.workflowFinderService.findAllWorkflowsForUser(
+			user,
+			['workflow:move'],
+			sourceFolderId,
+		);
+		const movableWorkflowIds = new Set(movableWorkflows.map((workflow) => workflow.id));
+		if (workflows.some((workflow) => !movableWorkflowIds.has(workflow.id))) {
+			throw new ForbiddenError('You do not have permission to move every workflow in this folder.');
+		}
 
 		for (const workflow of workflows) {
 			const ownerSharing = workflow.shared.find((s) => s.role === 'workflow:owner')!;
@@ -623,6 +658,11 @@ export class EnterpriseWorkflowService {
 
 			if (error instanceof WorkflowActivationError) {
 				return this.formatActivationError(error);
+			}
+
+			// The move is done, so report the refusal instead of failing the request.
+			if (error instanceof TriggerCredentialAccessError) {
+				return { error: { name: error.name, message: error.message } };
 			}
 
 			throw error;

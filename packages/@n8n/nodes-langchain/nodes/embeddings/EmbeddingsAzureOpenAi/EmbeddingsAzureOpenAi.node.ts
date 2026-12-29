@@ -7,6 +7,7 @@ import {
 	type SupplyData,
 } from 'n8n-workflow';
 
+import { azureAuthHeaders, getOpenAiClientIdentity, guardedFetch } from '@utils/host-env-guard';
 import { getProxyAgent } from '@utils/httpProxyAgent';
 import { logWrapper } from '@utils/logWrapper';
 import { getConnectionHintNoticeField } from '@utils/sharedFields';
@@ -143,6 +144,10 @@ export class EmbeddingsAzureOpenAi implements INodeType {
 			options.timeout = undefined;
 		}
 
+		// `||` rather than `??`, so an endpoint that is set but empty also falls back.
+		const dialledHost =
+			credentials.endpoint || `https://${credentials.resourceName}.openai.azure.com`;
+
 		const embeddings = new AzureOpenAIEmbeddings({
 			azureOpenAIApiDeploymentName: modelName,
 			// instance name only needed to set base url
@@ -150,15 +155,15 @@ export class EmbeddingsAzureOpenAi implements INodeType {
 			azureOpenAIApiKey: credentials.apiKey,
 			azureOpenAIApiVersion: credentials.apiVersion,
 			// azureOpenAIEndpoint and configuration.baseURL are both ignored here
-			// only setting azureOpenAIBasePath worked
-			azureOpenAIBasePath: credentials.endpoint
-				? `${credentials.endpoint}/openai/deployments`
-				: undefined,
+			// only setting azureOpenAIBasePath worked. Always set from the host dialled above, so
+			// AZURE_OPENAI_BASE_PATH in the host environment is never used.
+			azureOpenAIBasePath: `${dialledHost.replace(/\/+$/, '')}/openai/deployments`,
 			configuration: {
+				fetch: guardedFetch(azureAuthHeaders({ apiKey: credentials.apiKey })),
+				...getOpenAiClientIdentity(),
 				fetchOptions: {
-					dispatcher: getProxyAgent(
-						credentials.endpoint ?? `https://${credentials.resourceName}.openai.azure.com`,
-					),
+					// Resolve the proxy against the host LangChain dials so NO_PROXY applies to it.
+					dispatcher: getProxyAgent(dialledHost),
 				},
 			},
 			...options,
