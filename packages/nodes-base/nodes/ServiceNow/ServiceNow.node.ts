@@ -6,8 +6,11 @@ import type {
 	INodePropertyOptions,
 	INodeType,
 	INodeTypeDescription,
+	RequestPath,
 } from 'n8n-workflow';
-import { NodeConnectionTypes, NodeOperationError, toPathSegment } from 'n8n-workflow';
+import { NodeConnectionTypes, NodeOperationError, requestPath } from 'n8n-workflow';
+
+import { assertNoQueryDelimiters } from '@utils/query-escaping';
 
 import { attachmentFields, attachmentOperations } from './AttachmentDescription';
 import { businessServiceFields, businessServiceOperations } from './BusinessServiceDescription';
@@ -18,6 +21,7 @@ import {
 import { departmentFields, departmentOperations } from './DepartmentDescription';
 import { dictionaryFields, dictionaryOperations } from './DictionaryDescription';
 import {
+	ENCODED_QUERY_DELIMITERS,
 	mapEndpoint,
 	serviceNowApiRequest,
 	serviceNowDownloadAttachment,
@@ -172,7 +176,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowApiRequest.call(
 					this,
 					'GET',
-					'/now/doc/table/schema',
+					requestPath`/now/doc/table/schema`,
 					{},
 					{},
 				);
@@ -193,6 +197,7 @@ export class ServiceNow implements INodeType {
 				let tableName;
 				if (resource === 'tableRecord') {
 					tableName = this.getNodeParameter('tableName') as string;
+					assertNoQueryDelimiters.call(this, 'Table Name', tableName, ENCODED_QUERY_DELIMITERS);
 				} else {
 					tableName = mapEndpoint(resource, operation);
 				}
@@ -204,7 +209,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowApiRequest.call(
 					this,
 					'GET',
-					'/now/table/sys_dictionary',
+					requestPath`/now/table/sys_dictionary`,
 					{},
 					qs,
 				);
@@ -226,7 +231,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowApiRequest.call(
 					this,
 					'GET',
-					'/now/table/cmdb_ci_service',
+					requestPath`/now/table/cmdb_ci_service`,
 					{},
 					qs,
 				);
@@ -251,10 +256,12 @@ export class ServiceNow implements INodeType {
 					const additionalFields = this.getNodeParameter('additionalFields') as IDataObject;
 					const group = additionalFields.assignment_group;
 
+					assertNoQueryDelimiters.call(this, 'Assignment Group', group, ENCODED_QUERY_DELIMITERS);
+
 					const response = await serviceNowRequestAllItems.call(
 						this,
 						'GET',
-						'/now/table/sys_user_grmember',
+						requestPath`/now/table/sys_user_grmember`,
 						{},
 						{
 							sysparm_query: `group=${group}^`,
@@ -263,20 +270,14 @@ export class ServiceNow implements INodeType {
 
 					for (const column of response) {
 						if (column.user) {
-							let userId: string;
+							let userPath: RequestPath;
 							try {
-								userId = toPathSegment(column.user.value);
+								userPath = requestPath`/now/table/sys_user/${column.user.value}`;
 							} catch {
 								// One unusable member id must not break the whole list
 								continue;
 							}
-							const responseData = await serviceNowApiRequest.call(
-								this,
-								'GET',
-								`/now/table/sys_user/${userId}`,
-								{},
-								{},
-							);
+							const responseData = await serviceNowApiRequest.call(this, 'GET', userPath, {}, {});
 							const user = responseData.result;
 
 							returnData.push({
@@ -289,7 +290,7 @@ export class ServiceNow implements INodeType {
 					const response = await serviceNowRequestAllItems.call(
 						this,
 						'GET',
-						'/now/table/sys_user',
+						requestPath`/now/table/sys_user`,
 						{},
 						qs,
 					);
@@ -313,7 +314,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/sys_user_group',
+					requestPath`/now/table/sys_user_group`,
 					{},
 					qs,
 				);
@@ -336,7 +337,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/sys_user_role',
+					requestPath`/now/table/sys_user_role`,
 					{},
 					qs,
 				);
@@ -359,7 +360,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/cmdb_ci',
+					requestPath`/now/table/cmdb_ci`,
 					{},
 					qs,
 				);
@@ -384,7 +385,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/sys_choice',
+					requestPath`/now/table/sys_choice`,
 					{},
 					qs,
 				);
@@ -408,6 +409,8 @@ export class ServiceNow implements INodeType {
 					const additionalFields = this.getNodeParameter('additionalFields') as IDataObject;
 					category = additionalFields.category;
 				}
+				assertNoQueryDelimiters.call(this, 'Category', category, ENCODED_QUERY_DELIMITERS);
+
 				const qs = {
 					sysparm_fields: 'label,value',
 					sysparm_query: `name=incident^element=subcategory^dependent_value=${category}`,
@@ -415,7 +418,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/sys_choice',
+					requestPath`/now/table/sys_choice`,
 					{},
 					qs,
 				);
@@ -438,7 +441,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/sys_choice',
+					requestPath`/now/table/sys_choice`,
 					{},
 					qs,
 				);
@@ -462,7 +465,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/sys_choice',
+					requestPath`/now/table/sys_choice`,
 					{},
 					qs,
 				);
@@ -484,7 +487,7 @@ export class ServiceNow implements INodeType {
 				const response = await serviceNowRequestAllItems.call(
 					this,
 					'GET',
-					'/now/table/sys_choice',
+					requestPath`/now/table/sys_choice`,
 					{},
 					qs,
 				);
@@ -516,7 +519,7 @@ export class ServiceNow implements INodeType {
 					if (operation === 'get') {
 						const attachmentsSysId = this.getNodeParameter('attachmentId', i) as string;
 						const download = this.getNodeParameter('download', i);
-						const endpoint = `/now/attachment/${toPathSegment(attachmentsSysId)}`;
+						const endpoint = requestPath`/now/attachment/${attachmentsSysId}`;
 
 						const response = await serviceNowApiRequest.call(this, 'GET', endpoint, {});
 						const fileMetadata = response.result;
@@ -547,6 +550,14 @@ export class ServiceNow implements INodeType {
 
 						qs = {} as IDataObject;
 
+						assertNoQueryDelimiters.call(
+							this,
+							'Table Name',
+							tableName,
+							ENCODED_QUERY_DELIMITERS,
+							i,
+						);
+
 						qs.sysparm_query = `table_name=${tableName}`;
 
 						if (options.queryFilter) {
@@ -559,7 +570,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/attachment',
+								requestPath`/now/attachment`,
 								{},
 								qs,
 							);
@@ -568,7 +579,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/attachment',
+								requestPath`/now/attachment`,
 								{},
 								qs,
 							);
@@ -584,7 +595,7 @@ export class ServiceNow implements INodeType {
 									binary: {
 										[outputField]: await serviceNowDownloadAttachment.call(
 											this,
-											`/now/attachment/${toPathSegment(data.sys_id)}`,
+											requestPath`/now/attachment/${data.sys_id}`,
 											data.file_name as string,
 											data.content_type as string,
 										),
@@ -622,10 +633,9 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'POST',
-							'/now/attachment/file',
+							requestPath`/now/attachment/file`,
 							body,
 							query,
-							'',
 							{ headers },
 						);
 						responseData = response.result;
@@ -634,7 +644,7 @@ export class ServiceNow implements INodeType {
 						await serviceNowApiRequest.call(
 							this,
 							'DELETE',
-							`/now/attachment/${toPathSegment(attachmentsSysId)}`,
+							requestPath`/now/attachment/${attachmentsSysId}`,
 						);
 						responseData = { success: true };
 					}
@@ -653,7 +663,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/cmdb_ci_service',
+								requestPath`/now/table/cmdb_ci_service`,
 								{},
 								qs,
 							);
@@ -662,7 +672,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/cmdb_ci_service',
+								requestPath`/now/table/cmdb_ci_service`,
 								{},
 								qs,
 							);
@@ -683,7 +693,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/cmdb_ci',
+								requestPath`/now/table/cmdb_ci`,
 								{},
 								qs,
 							);
@@ -692,7 +702,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/cmdb_ci',
+								requestPath`/now/table/cmdb_ci`,
 								{},
 								qs,
 							);
@@ -713,7 +723,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/cmn_department',
+								requestPath`/now/table/cmn_department`,
 								{},
 								qs,
 							);
@@ -722,7 +732,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/cmn_department',
+								requestPath`/now/table/cmn_department`,
 								{},
 								qs,
 							);
@@ -743,7 +753,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/sys_dictionary',
+								requestPath`/now/table/sys_dictionary`,
 								{},
 								qs,
 							);
@@ -752,7 +762,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/sys_dictionary',
+								requestPath`/now/table/sys_dictionary`,
 								{},
 								qs,
 							);
@@ -770,7 +780,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'POST',
-							'/now/table/incident',
+							requestPath`/now/table/incident`,
 							body,
 						);
 						responseData = response.result;
@@ -779,7 +789,7 @@ export class ServiceNow implements INodeType {
 						responseData = await serviceNowApiRequest.call(
 							this,
 							'DELETE',
-							`/now/table/incident/${toPathSegment(id)}`,
+							requestPath`/now/table/incident/${id}`,
 						);
 						responseData = { success: true };
 					} else if (operation === 'get') {
@@ -793,7 +803,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'GET',
-							`/now/table/incident/${toPathSegment(id)}`,
+							requestPath`/now/table/incident/${id}`,
 							{},
 							qs,
 						);
@@ -812,7 +822,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/incident',
+								requestPath`/now/table/incident`,
 								{},
 								qs,
 							);
@@ -821,7 +831,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/incident',
+								requestPath`/now/table/incident`,
 								{},
 								qs,
 							);
@@ -833,7 +843,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'PATCH',
-							`/now/table/incident/${toPathSegment(id)}`,
+							requestPath`/now/table/incident/${id}`,
 							body,
 						);
 						responseData = response.result;
@@ -870,7 +880,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'POST',
-							`/now/table/${toPathSegment(tableName)}`,
+							requestPath`/now/table/${tableName}`,
 							body,
 						);
 						responseData = response.result;
@@ -880,7 +890,7 @@ export class ServiceNow implements INodeType {
 						responseData = await serviceNowApiRequest.call(
 							this,
 							'DELETE',
-							`/now/table/${toPathSegment(tableName)}/${toPathSegment(id)}`,
+							requestPath`/now/table/${tableName}/${id}`,
 						);
 						responseData = { success: true };
 					} else if (operation === 'get') {
@@ -895,7 +905,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'GET',
-							`/now/table/${toPathSegment(tableName)}/${toPathSegment(id)}`,
+							requestPath`/now/table/${tableName}/${id}`,
 							{},
 							qs,
 						);
@@ -915,7 +925,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								`/now/table/${toPathSegment(tableName)}`,
+								requestPath`/now/table/${tableName}`,
 								{},
 								qs,
 							);
@@ -924,7 +934,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								`/now/table/${toPathSegment(tableName)}`,
+								requestPath`/now/table/${tableName}`,
 								{},
 								qs,
 							);
@@ -955,7 +965,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'PATCH',
-							`/now/table/${toPathSegment(tableName)}/${toPathSegment(id)}`,
+							requestPath`/now/table/${tableName}/${id}`,
 							body,
 						);
 						responseData = response.result;
@@ -973,7 +983,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'POST',
-							'/now/table/sys_user',
+							requestPath`/now/table/sys_user`,
 							body,
 						);
 						responseData = response.result;
@@ -982,7 +992,7 @@ export class ServiceNow implements INodeType {
 						responseData = await serviceNowApiRequest.call(
 							this,
 							'DELETE',
-							`/now/table/sys_user/${toPathSegment(id)}`,
+							requestPath`/now/table/sys_user/${id}`,
 						);
 						responseData = { success: true };
 					} else if (operation === 'get') {
@@ -998,19 +1008,21 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								`/now/table/sys_user/${toPathSegment(id)}`,
+								requestPath`/now/table/sys_user/${id}`,
 								{},
 								qs,
 							);
 							responseData = response.result;
 						} else {
 							const userName = this.getNodeParameter('user_name', i) as string;
+							assertNoQueryDelimiters.call(this, 'Username', userName, ENCODED_QUERY_DELIMITERS, i);
+
 							qs.sysparm_query = `user_name=${userName}`;
 							qs.sysparm_limit = 1;
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/sys_user',
+								requestPath`/now/table/sys_user`,
 								{},
 								qs,
 							);
@@ -1030,7 +1042,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/sys_user',
+								requestPath`/now/table/sys_user`,
 								{},
 								qs,
 							);
@@ -1039,7 +1051,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/sys_user',
+								requestPath`/now/table/sys_user`,
 								{},
 								qs,
 							);
@@ -1051,7 +1063,7 @@ export class ServiceNow implements INodeType {
 						const response = await serviceNowApiRequest.call(
 							this,
 							'PATCH',
-							`/now/table/sys_user/${toPathSegment(id)}`,
+							requestPath`/now/table/sys_user/${id}`,
 							body,
 						);
 						responseData = response.result;
@@ -1077,7 +1089,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/sys_user_group',
+								requestPath`/now/table/sys_user_group`,
 								{},
 								qs,
 							);
@@ -1086,7 +1098,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/sys_user_group',
+								requestPath`/now/table/sys_user_group`,
 								{},
 								qs,
 							);
@@ -1113,7 +1125,7 @@ export class ServiceNow implements INodeType {
 							const response = await serviceNowApiRequest.call(
 								this,
 								'GET',
-								'/now/table/sys_user_role',
+								requestPath`/now/table/sys_user_role`,
 								{},
 								qs,
 							);
@@ -1122,7 +1134,7 @@ export class ServiceNow implements INodeType {
 							responseData = await serviceNowRequestAllItems.call(
 								this,
 								'GET',
-								'/now/table/sys_user_role',
+								requestPath`/now/table/sys_user_role`,
 								{},
 								qs,
 							);

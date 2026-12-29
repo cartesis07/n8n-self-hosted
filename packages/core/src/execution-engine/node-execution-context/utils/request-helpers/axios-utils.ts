@@ -5,12 +5,7 @@ import axios from 'axios';
 import crypto from 'crypto';
 import FormData from 'form-data';
 import type { AgentOptions } from 'https';
-import {
-	ApplicationError,
-	isDomainAllowed,
-	UserError,
-	type IHttpRequestOptions,
-} from 'n8n-workflow';
+import { ApplicationError, isDomainAllowed, type IHttpRequestOptions } from 'n8n-workflow';
 
 import { createHttpProxyAgent, createHttpsProxyAgent } from '@/http-proxy';
 
@@ -18,10 +13,13 @@ export function throwIfDomainNotAllowed(
 	configOrUrl: AxiosRequestConfig | string,
 	allowedDomains?: string,
 ): void {
-	const url = typeof configOrUrl === 'string' ? configOrUrl : axios.getUri(configOrUrl);
+	const url =
+		typeof configOrUrl === 'string'
+			? configOrUrl
+			: (buildTargetUrl(configOrUrl.url, configOrUrl.baseURL) ?? configOrUrl.url ?? '');
 	if (allowedDomains && !isDomainAllowed(url, { allowedDomains })) {
 		throw new ApplicationError(
-			`Domain not allowed: This credential is restricted from accessing ${url}. Only the following domains are allowed: ${allowedDomains}`,
+			`Domain not allowed: This credential is restricted from accessing ${tryParseUrl(url)?.host ?? url}. Only the following domains are allowed: ${allowedDomains}`,
 		);
 	}
 }
@@ -64,16 +62,41 @@ export const getHostFromRequestObject = (
 
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
 
+type RedirectRequestDetails = { url: string; headers?: Record<string, string> };
+
+/** Restore only the headers that follow-redirects would keep from the previous hop. */
+function restoreHeadersRemovedByAxios(
+	headers: Record<string, unknown>,
+	previous: RedirectRequestDetails,
+	target: URL,
+): void {
+	const from = tryParseUrl(previous.url);
+	if (!from) return;
+
+	const isDowngrade = target.protocol !== from.protocol && target.protocol !== 'https:';
+	const keepsHost = target.host === from.host || target.host.endsWith(`.${from.host}`);
+	if (isDowngrade || !keepsHost) return;
+
+	for (const [name, value] of Object.entries(previous.headers ?? {})) {
+		if (/^(?:authorization|cookie)$/i.test(name)) headers[name] = value;
+	}
+}
+
 /** Returns an axios `beforeRedirect` callback that re-applies agents and auth headers. */
-export const getBeforeRedirectFn =
-	(
-		agentOptions: AgentOptions,
-		axiosConfig: AxiosRequestConfig,
-		proxyConfig: IHttpRequestOptions['proxy'] | string | undefined,
-		sendCredentialsOnCrossOriginRedirect: boolean,
-		allowedDomains?: string,
-	) =>
-	(redirectedRequest: Record<string, any>) => {
+export const getBeforeRedirectFn = (
+	agentOptions: AgentOptions,
+	axiosConfig: AxiosRequestConfig,
+	proxyConfig: IHttpRequestOptions['proxy'] | string | undefined,
+	sendCredentialsOnCrossOriginRedirect: boolean,
+	allowedDomains?: string,
+) => {
+	const untrustedChains = new WeakSet<object>();
+
+	return (
+		redirectedRequest: Record<string, any>,
+		_responseDetails?: unknown,
+		requestDetails?: RedirectRequestDetails,
+	) => {
 		throwIfDomainNotAllowed(redirectedRequest.href, allowedDomains);
 
 		const redirectAgentOptions: AgentOptions = {
@@ -92,21 +115,43 @@ export const getBeforeRedirectFn =
 			: httpAgent;
 		redirectedRequest.agents = { http: httpAgent, https: httpsAgent };
 
-		const originalUrl = axiosConfig.baseURL
-			? new URL(axiosConfig.url ?? '', axiosConfig.baseURL)
-			: new URL(axiosConfig.url ?? '');
-		const originalOrigin = originalUrl.origin;
-		const targetOrigin = new URL(targetUrl).origin;
-		// Copy auth headers
-		if (originalOrigin === targetOrigin || sendCredentialsOnCrossOriginRedirect) {
-			if (axiosConfig.headers?.Authorization) {
-				redirectedRequest.headers.Authorization = axiosConfig.headers.Authorization;
+		const target = new URL(targetUrl);
+		const headers: Record<string, unknown> = (redirectedRequest.headers ??= {});
+		if (sendCredentialsOnCrossOriginRedirect) {
+			if (requestDetails) {
+				restoreHeadersRemovedByAxios(headers, requestDetails, target);
 			}
-			if (axiosConfig.auth) {
-				redirectedRequest.auth = `${axiosConfig.auth.username}:${axiosConfig.auth.password}`;
+		} else {
+			const originalUrl = new URL(axiosConfig.url ?? '', axiosConfig.baseURL || undefined);
+			const previousOrigin = requestDetails
+				? tryParseUrl(requestDetails.url)?.origin
+				: originalUrl.origin;
+			if (
+				untrustedChains.has(redirectedRequest) ||
+				target.origin !== originalUrl.origin ||
+				target.origin !== previousOrigin
+			) {
+				// Axios can restore Basic auth on a later hop back to the original origin.
+				untrustedChains.add(redirectedRequest);
+				redirectedRequest.auth = undefined;
+				for (const name of Object.keys(headers)) {
+					if (/^(?:authorization|proxy-authorization|cookie)$/i.test(name)) {
+						delete headers[name];
+					}
+				}
+				return;
 			}
 		}
+
+		// 1.x explicitly forwards only the canonical Authorization header and configured Basic auth.
+		if (axiosConfig.headers?.Authorization) {
+			headers.Authorization = axiosConfig.headers.Authorization;
+		}
+		if (axiosConfig.auth) {
+			redirectedRequest.auth = `${axiosConfig.auth.username}:${axiosConfig.auth.password}`;
+		}
 	};
+};
 
 /** Builds a Digest-Auth `Authorization` header from a 401 challenge response. */
 export function digestAuthAxiosConfig(
@@ -237,6 +282,16 @@ export function getUrlFromProxyConfig(
 	}
 }
 
+export function throwIfProxyNotAllowed(
+	proxyConfig: IHttpRequestOptions['proxy'] | string | undefined,
+	allowedDomains?: string,
+): void {
+	const proxyUrl = getUrlFromProxyConfig(proxyConfig);
+	if (!proxyUrl) return;
+
+	throwIfDomainNotAllowed(proxyUrl, allowedDomains);
+}
+
 /** Resolves `url` against an optional `baseURL`, returning the absolute href. */
 export function buildTargetUrl(url?: string, baseURL?: string): string | undefined {
 	if (!url) return undefined;
@@ -248,28 +303,12 @@ export function buildTargetUrl(url?: string, baseURL?: string): string | undefin
 	}
 }
 
-const SOCKET_PATH_KEYS = ['socketPath', 'path'] as const;
-
-/** Throws when `agentOptions` names a socket path, which replaces the request's host and port as the connection target. */
-export function throwIfSocketPath(agentOptions?: AgentOptions): void {
-	if (!agentOptions) return;
-	for (const key of SOCKET_PATH_KEYS) {
-		if (key in agentOptions && (agentOptions as Record<string, unknown>)[key]) {
-			throw new UserError(
-				`\`agentOptions.${key}\` is not supported. Remove it from \`agentOptions\`.`,
-			);
-		}
-	}
-}
-
 /** Sets `httpAgent` and `httpsAgent` on an axios config, respecting proxy and SSRF settings. */
 export function setAxiosAgents(
 	config: AxiosRequestConfig,
 	agentOptions?: AgentOptions,
 	proxyConfig?: IHttpRequestOptions['proxy'] | string,
 ): void {
-	throwIfSocketPath(agentOptions);
-
 	if (config.httpAgent || config.httpsAgent) return;
 
 	const customProxyUrl = getUrlFromProxyConfig(proxyConfig);

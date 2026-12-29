@@ -1,5 +1,5 @@
 import { OpenAI, type ClientOptions } from '@langchain/openai';
-import { NodeConnectionTypes } from 'n8n-workflow';
+import { NodeConnectionTypes, requestUrl } from 'n8n-workflow';
 import type {
 	INodeType,
 	INodeTypeDescription,
@@ -8,7 +8,14 @@ import type {
 	ILoadOptionsFunctions,
 } from 'n8n-workflow';
 
+import { getRequiredApiKey } from '@utils/helpers';
 import { getProxyAgent } from '@utils/httpProxyAgent';
+import {
+	bearerAuthHeaders,
+	getOpenAiClientIdentity,
+	guardedFetch,
+	organizationHeaders,
+} from '@utils/host-env-guard';
 
 import { makeN8nLlmFailedAttemptHandler } from '../n8nLlmFailedAttemptHandler';
 import { N8nLlmTracing } from '../N8nLlmTracing';
@@ -208,7 +215,7 @@ export class LmOpenAi implements INodeType {
 
 				const options = this.getNodeParameter('options', {}) as LmOpenAiOptions;
 
-				let uri = 'https://api.openai.com/v1/models';
+				let uri = requestUrl`https://api.openai.com/v1/models`;
 				let allowedDomains: string | undefined;
 
 				if (options.baseURL) {
@@ -218,7 +225,7 @@ export class LmOpenAi implements INodeType {
 						credentials,
 						options.baseURL,
 					);
-					uri = `${options.baseURL}/models`;
+					uri = requestUrl`${options.baseURL}/models`;
 				}
 
 				const { data } = (await this.helpers.requestWithAuthentication.call(this, 'openAiApi', {
@@ -259,19 +266,25 @@ export class LmOpenAi implements INodeType {
 			topP?: number;
 		};
 
+		const baseURL = options.baseURL || 'https://api.openai.com/v1';
 		const configuration: ClientOptions = {
+			baseURL,
+			...getOpenAiClientIdentity(credentials.organizationId),
+			fetch: guardedFetch({
+				...bearerAuthHeaders(credentials.apiKey),
+				...organizationHeaders(credentials.organizationId),
+			}),
 			fetchOptions: {
-				dispatcher: getProxyAgent(options.baseURL ?? 'https://api.openai.com/v1'),
+				dispatcher: getProxyAgent(baseURL),
 			},
 		};
 
 		if (options.baseURL) {
 			assertOpenAiCredentialAllowsUrl(this.getNode(), credentials, options.baseURL);
-			configuration.baseURL = options.baseURL;
 		}
 
 		const model = new OpenAI({
-			apiKey: credentials.apiKey as string,
+			apiKey: getRequiredApiKey(this.getNode(), credentials.apiKey),
 			model: modelName,
 			...options,
 			configuration,

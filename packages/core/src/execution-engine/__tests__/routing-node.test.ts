@@ -1,3 +1,4 @@
+import { AxiosError, AxiosHeaders } from 'axios';
 import { mock } from 'jest-mock-extended';
 import get from 'lodash/get';
 import type {
@@ -20,7 +21,12 @@ import type {
 	ITaskDataConnections,
 	IWorkflowExecuteAdditionalData,
 } from 'n8n-workflow';
-import { Workflow, createEmptyRunExecutionData } from 'n8n-workflow';
+import {
+	NodeApiError,
+	NodeOperationError,
+	Workflow,
+	createEmptyRunExecutionData,
+} from 'n8n-workflow';
 import type { ICredentialsDecrypted } from 'n8n-workflow/src';
 
 import * as executionContexts from '@/execution-engine/node-execution-context';
@@ -2129,6 +2135,188 @@ describe('RoutingNode', () => {
 			},
 		];
 
+		const parameterScopeTests: typeof tests = [
+			{
+				description: 'routing.request.url resolves $parameter without the credential object',
+				input: {
+					node: {
+						parameters: {
+							operation: 'get',
+							executionId: '={{ $credentials.apiKey }}',
+						},
+					},
+					nodeType: {
+						credentials: [{ name: 'testCredentials', required: true }],
+						requestDefaults: {
+							baseURL: 'http://127.0.0.1:5678',
+							url: '/test-url',
+						},
+						// On 1.x an option's routing strings resolve with `$value` and `$version` only,
+						// so the routing that reads `$parameter` sits on the property itself.
+						properties: [
+							{
+								displayName: 'Operation',
+								name: 'operation',
+								type: 'string',
+								default: 'get',
+								routing: {
+									request: {
+										method: 'GET',
+										url: '=/executions/{{ $parameter.executionId }}',
+									},
+								},
+							},
+							{
+								displayName: 'Execution ID',
+								name: 'executionId',
+								type: 'string',
+								default: '',
+							},
+						],
+					},
+				},
+				output: [
+					[
+						{
+							json: {
+								headers: {},
+								statusCode: 200,
+								requestOptions: {
+									url: '/executions/',
+									method: 'GET',
+									headers: {},
+									qs: {},
+									body: {},
+									baseURL: 'http://127.0.0.1:5678',
+									returnFullResponse: true,
+									timeout: 300000,
+								},
+							},
+						},
+					],
+				],
+			},
+			{
+				description: 'fixedCollection values resolve without the credential object',
+				input: {
+					node: {
+						parameters: {
+							filters: {
+								conditions: { field: '={{ $credentials.apiKey }}' },
+							},
+						},
+					},
+					nodeType: {
+						credentials: [{ name: 'testCredentials', required: true }],
+						requestDefaults: {
+							baseURL: 'http://127.0.0.1:5678',
+							url: '/test-url',
+						},
+						properties: [
+							{
+								displayName: 'Filters',
+								name: 'filters',
+								type: 'fixedCollection',
+								default: {},
+								options: [
+									{
+										name: 'conditions',
+										displayName: 'Conditions',
+										values: [
+											{
+												displayName: 'Field',
+												name: 'field',
+												type: 'string',
+												default: '',
+												routing: {
+													send: {
+														type: 'query',
+														property: 'field',
+														value: '={{ $parent.field }}',
+													},
+												},
+											},
+										],
+									},
+								],
+							},
+						],
+					},
+				},
+				output: [
+					[
+						{
+							json: {
+								headers: {},
+								statusCode: 200,
+								requestOptions: {
+									url: '/test-url',
+									headers: {},
+									qs: { field: undefined },
+									body: {},
+									baseURL: 'http://127.0.0.1:5678',
+									returnFullResponse: true,
+									timeout: 300000,
+								},
+							},
+						},
+					],
+				],
+			},
+			{
+				description: 'requestDefaults and routing strings keep the credential object',
+				input: {
+					node: {
+						parameters: {
+							operation: 'get',
+						},
+					},
+					nodeType: {
+						credentials: [{ name: 'testCredentials', required: true }],
+						requestDefaults: {
+							baseURL: '={{ $credentials.baseUrl }}',
+							url: '/test-url',
+						},
+						properties: [
+							{
+								displayName: 'Operation',
+								name: 'operation',
+								type: 'string',
+								default: 'get',
+								routing: {
+									request: {
+										method: 'GET',
+										url: '=/keys/{{ $credentials.apiKey }}',
+									},
+								},
+							},
+						],
+					},
+				},
+				output: [
+					[
+						{
+							json: {
+								headers: {},
+								statusCode: 200,
+								requestOptions: {
+									url: '/keys/testApiKey',
+									method: 'GET',
+									headers: {},
+									qs: {},
+									body: {},
+									baseURL: 'https://example.com',
+									returnFullResponse: true,
+									timeout: 300000,
+								},
+							},
+						},
+					],
+				],
+			},
+		];
+		tests.push(...parameterScopeTests);
+
 		const baseNode: INode = {
 			parameters: {},
 			name: 'test',
@@ -2260,9 +2448,11 @@ describe('RoutingNode', () => {
 		const createRoutingNode = ({
 			continueOnFail,
 			requestErrorUrl,
+			requestError = new Error('Request failed'),
 		}: {
 			continueOnFail: boolean;
 			requestErrorUrl?: string;
+			requestError?: Error;
 		}) => {
 			const items: INodeExecutionData[] = [
 				{ json: { id: 'first' } },
@@ -2315,7 +2505,7 @@ describe('RoutingNode', () => {
 				context.helpers.httpRequest = jest.fn(async (requestOptions: IHttpRequestOptions) => {
 					requestUrls.push(requestOptions.url);
 					if (requestOptions.url === requestErrorUrl) {
-						throw new Error('Request failed');
+						throw requestError;
 					}
 					return { body: { url: requestOptions.url } };
 				});
@@ -2372,6 +2562,41 @@ describe('RoutingNode', () => {
 			expect(result?.[0]?.[0]?.json).toEqual({ url: '/items/first' });
 			expect(result?.[0]?.[1]?.error).toMatchObject({ message: 'Request failed' });
 			expect(result?.[0]?.[2]?.json).toEqual({ url: '/items/third' });
+		});
+
+		test('returns a request error without request headers when continue on fail is enabled', async () => {
+			const requestError = new AxiosError(
+				'Request failed with status code 500',
+				'ERR_BAD_RESPONSE',
+				{ headers: new AxiosHeaders({ Authorization: 'Bearer secret-token' }) },
+			);
+			const { run } = createRoutingNode({
+				continueOnFail: true,
+				requestErrorUrl: '/items/second',
+				requestError,
+			});
+
+			const result = await run;
+			const error = result?.[0]?.[1]?.error;
+
+			expect(error).toBeInstanceOf(NodeApiError);
+			expect(error).toMatchObject({ context: { itemIndex: 1, runIndex: 0 } });
+			expect(JSON.stringify(error)).not.toContain('secret-token');
+		});
+
+		test('keeps a node operation error when continue on fail is enabled', async () => {
+			const requestError = new NodeOperationError(mock<INode>(), 'Post-receive action failed');
+			const { run } = createRoutingNode({
+				continueOnFail: true,
+				requestErrorUrl: '/items/second',
+				requestError,
+			});
+
+			const result = await run;
+			const error = result?.[0]?.[1]?.error;
+
+			expect(error).toBe(requestError);
+			expect(error).toMatchObject({ context: { itemIndex: 1, runIndex: 0 } });
 		});
 	});
 
@@ -2550,25 +2775,32 @@ describe('RoutingNode', () => {
 
 		const runWithCredential = async (
 			data: Record<string, unknown>,
-			options: { baseURL?: string | null; routedUrl?: string } = {},
+			options: {
+				baseURL?: string | null;
+				routedUrl?: string;
+				nodeParameters?: INodeParameters;
+				onWorkflow?: (workflow: Workflow) => void;
+			} = {},
 		) => {
 			const credentialData = data as unknown as ICredentialDataDecryptedObject;
 			const nodeType = buildNodeType(options.baseURL, options.routedUrl);
+			const node: INode = { ...baseNode, parameters: options.nodeParameters ?? {} };
 			const workflow = new Workflow({
-				nodes: [baseNode],
+				nodes: [node],
 				connections: {},
 				active: false,
 				nodeTypes,
 			});
+			options.onWorkflow?.(workflow);
 
 			const executeFunctions = mock<executionContexts.ExecuteContext>();
 			Object.assign(executeFunctions, {
-				executeData: { data: {}, node: baseNode, source: null } as IExecuteData,
+				executeData: { data: {}, node, source: null } as IExecuteData,
 				inputData: { main: [[{ json: {} }]] } as ITaskDataConnections,
 				runIndex,
 				additionalData,
 				workflow,
-				node: baseNode,
+				node,
 				mode,
 				connectionInputData,
 				runExecutionData,
@@ -2579,7 +2811,7 @@ describe('RoutingNode', () => {
 				workflow,
 				runExecutionData,
 				runIndex,
-				baseNode,
+				node,
 				itemIndex,
 			);
 			const originalGetNodeParameter = executeSingleFunctions.getNodeParameter;
@@ -2598,6 +2830,37 @@ describe('RoutingNode', () => {
 			const routingNode = new RoutingNode(executeFunctions, nodeType, mockCredentials);
 			return await routingNode.runNode();
 		};
+
+		test('resolves node parameter values without the credential object in every pass', async () => {
+			const authorExpression = '={{ $credentials.apiKey }}';
+			const calls: Array<{ value: unknown; hasCredentials: boolean }> = [];
+
+			await runWithCredential(
+				{
+					apiKey: 'testApiKey',
+					allowedHttpRequestDomains: 'domains',
+					allowedDomains: 'api.example.com',
+				},
+				{
+					routedUrl: '={{ "/path" }}',
+					nodeParameters: { endpoint: authorExpression },
+					onWorkflow: (workflow) => {
+						const original = workflow.expression.getParameterValue.bind(workflow.expression);
+						jest.spyOn(workflow.expression, 'getParameterValue').mockImplementation((...args) => {
+							calls.push({ value: args[0], hasCredentials: args[7]?.$credentials !== undefined });
+							return original(...args);
+						});
+					},
+				},
+			);
+
+			const parameterCalls = calls.filter((call) => call.value === authorExpression);
+			// The parameter resolves in the request pass.
+			expect(parameterCalls.length).toBeGreaterThan(0);
+			expect(parameterCalls.every((call) => !call.hasCredentials)).toBe(true);
+			// Description-owned strings keep the credential object.
+			expect(calls.some((call) => call.hasCredentials)).toBe(true);
+		});
 
 		test("propagates credential allowedDomains when mode is 'domains'", async () => {
 			const result = await runWithCredential({

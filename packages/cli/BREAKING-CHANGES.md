@@ -2,6 +2,27 @@
 
 This list shows all the versions which include breaking changes and how to upgrade.
 
+# Unreleased
+
+## MongoDB nodes
+
+The MongoDB, MongoDB Chat Memory, and MongoDB Atlas Vector Store nodes now use version 7.9.1 of the MongoDB Node.js driver.
+This driver does not support MongoDB server 4.2 or earlier.
+Connections to these servers fail with `MongoServerSelectionError`.
+Upgrade your MongoDB server to version 4.4 or later before you upgrade n8n.
+MongoDB 4.2 reached end of life in April 2023.
+
+## SAML
+
+n8n now checks that each SAML response is for this instance.
+The `Audience` must be the n8n Entity ID.
+The `Destination` and the `Recipient` must be the n8n ACS URL.
+If your identity provider has an old Entity ID or ACS URL for n8n, SAML sign-in fails with `ERR_AUDIENCE_MISMATCH` or `ERR_RECIPIENT_MISMATCH`.
+Copy the Entity ID URL and the Redirect URL from the n8n SAML settings into your identity provider.
+The identity provider metadata must contain a signing certificate.
+Without one, SAML sign-in fails with `NO_SELECTED_CERTIFICATE`.
+n8n accepts each SAML assertion only once.
+
 # 1.122.0
 
 ### What changed?

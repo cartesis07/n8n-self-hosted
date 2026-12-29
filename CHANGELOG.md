@@ -1,3 +1,151 @@
+## [1.123.113](https://github.com/n8n-io/n8n/compare/n8n@1.123.112...n8n@1.123.113) (2026-12-29)
+
+
+### Bug Fixes
+
+* Bump axios, undici, vue-i18n, vite and other dependencies on 1.x ([#48026](https://github.com/n8n-io/n8n/issues/48026)) ([fa529d1](https://github.com/n8n-io/n8n/commit/fa529d1bfa95441388874255391508ae2dbb8a72))
+
+
+## [1.123.112](https://github.com/n8n-io/n8n/compare/n8n@1.123.111...n8n@1.123.112) (2026-12-23)
+
+
+## [1.123.111](https://github.com/n8n-io/n8n/compare/n8n@1.123.110...n8n@1.123.111) (2026-12-18)
+
+
+### Bug Fixes
+
+* **FTP Node:** Fix "Class could not be found" error when the node loads ([#47929](https://github.com/n8n-io/n8n/issues/47929)) ([1083415](https://github.com/n8n-io/n8n/commit/1083415d314455ca02acc01ce59c39f1df7fadf7))
+
+
+## [1.123.110](https://github.com/n8n-io/n8n/compare/n8n@1.123.109...n8n@1.123.110) (2026-12-16)
+
+
+## [1.123.109](https://github.com/n8n-io/n8n/compare/n8n@1.123.108...n8n@1.123.109) (2026-12-15)
+
+
+## [1.123.108](https://github.com/n8n-io/n8n/compare/n8n@1.123.106...n8n@1.123.108) (2026-12-14)
+
+
+### Bug Fixes
+
+* **Microsoft SQL Node:** Update mssql to 10.0.6 on 1.x ([#46828](https://github.com/n8n-io/n8n/issues/46828)) ([78fb3a5](https://github.com/n8n-io/n8n/commit/78fb3a5231ee61a804fe19e0e417bdee669e30f4))
+
+
+## [1.123.106](https://github.com/n8n-io/n8n/compare/n8n@1.123.105...n8n@1.123.106) (2026-12-10)
+
+
+### Bug Fixes
+
+* **core:** Allow RSA key retrieval for MySQL instance database ([#46818](https://github.com/n8n-io/n8n/issues/46818)) ([ac76dd7](https://github.com/n8n-io/n8n/commit/ac76dd7485ff30fd4e923a8760306fb280f346ac))
+
+
+## [1.123.105](https://github.com/n8n-io/n8n/compare/n8n@1.123.104...n8n@1.123.105) (2026-12-09)
+
+
+### Bug Fixes
+
+* Bump mysql2, alasql, brace-expansion, domutils and markdown-it ([#46678](https://github.com/n8n-io/n8n/issues/46678)) ([2deff5b](https://github.com/n8n-io/n8n/commit/2deff5b919db6b84e6ca5db59fb56c0ac3f0901a))
+
+
+## [1.123.104](https://github.com/n8n-io/n8n/compare/n8n@1.123.103...n8n@1.123.104) (2026-12-07)
+
+
+## [1.123.103](https://github.com/n8n-io/n8n/compare/n8n@1.123.102...n8n@1.123.103) (2026-12-02)
+
+
+### Bug Fixes
+
+* **core:** Check display value types when resolving active credentials ([#45683](https://github.com/n8n-io/n8n/issues/45683)) ([4581d4a](https://github.com/n8n-io/n8n/commit/4581d4aab50a0b9963cc27af60dbbf9c71820d6a))
+
+
+## [1.123.102](https://github.com/n8n-io/n8n/compare/n8n@1.123.101...n8n@1.123.102) (2026-11-26)
+
+
+## [1.123.101](https://github.com/n8n-io/n8n/compare/n8n@1.123.100...n8n@1.123.101) (2026-11-23)
+
+
+## [1.123.100](https://github.com/n8n-io/n8n/compare/n8n@1.123.99...n8n@1.123.100) (2026-11-20)
+
+
+## [1.123.99](https://github.com/n8n-io/n8n/compare/n8n@1.123.98...n8n@1.123.99) (2026-11-19)
+
+
+## [1.123.98](https://github.com/n8n-io/n8n/compare/n8n@1.123.97...n8n@1.123.98) (2026-11-18)
+
+
+## [1.123.97](https://github.com/n8n-io/n8n/compare/n8n@1.123.96...n8n@1.123.97) (2026-11-16)
+
+
+## [1.123.96](https://github.com/n8n-io/n8n/compare/n8n@1.123.95...n8n@1.123.96) (2026-11-13)
+
+
+### Bug Fixes
+
+* **editor:** Make JSON highlight color visible on light theme ([#43690](https://github.com/n8n-io/n8n/issues/43690)) ([bffbcd8](https://github.com/n8n-io/n8n/commit/bffbcd8835ae6a84016df83cb5a333d975a6698f))
+* Update @modelcontextprotocol/sdk ([#43527](https://github.com/n8n-io/n8n/issues/43527)) ([f719280](https://github.com/n8n-io/n8n/commit/f7192808203d8d328ffe271a2a4b7e33acf1877c))
+
+
+## [1.123.95](https://github.com/n8n-io/n8n/compare/n8n@1.123.94...n8n@1.123.95) (2026-11-12)
+
+
+## [1.123.94](https://github.com/n8n-io/n8n/compare/n8n@1.123.93...n8n@1.123.94) (2026-11-11)
+
+
+### Bug Fixes
+
+* **core:** Keep retry backoff when a trigger fails right after reactivation ([#43178](https://github.com/n8n-io/n8n/issues/43178)) ([4be543b](https://github.com/n8n-io/n8n/commit/4be543b5c5d897da28cc8b12450ab2904bd0c38b))
+
+
+## [1.123.93](https://github.com/n8n-io/n8n/compare/n8n@1.123.92...n8n@1.123.93) (2026-11-09)
+
+
+### Bug Fixes
+
+* **core:** Limit resume attempts for waiting and queued executions ([#42864](https://github.com/n8n-io/n8n/issues/42864)) ([106a957](https://github.com/n8n-io/n8n/commit/106a9577f012d2e5b11c7f17abf7db073ccecb98))
+
+
+## [1.123.92](https://github.com/n8n-io/n8n/compare/n8n@1.123.91...n8n@1.123.92) (2026-11-02)
+
+
+## [1.123.91](https://github.com/n8n-io/n8n/compare/n8n@1.123.90...n8n@1.123.91) (2026-10-30)
+
+
+### Bug Fixes
+
+* **core:** Fix $('Node') expressions returning null for legacy Code node output ([#42249](https://github.com/n8n-io/n8n/issues/42249)) ([18c89cd](https://github.com/n8n-io/n8n/commit/18c89cdf2eda635fbb892730189a2de1a48b46da))
+
+
+## [1.123.90](https://github.com/n8n-io/n8n/compare/n8n@1.123.89...n8n@1.123.90) (2026-10-29)
+
+
+### Bug Fixes
+
+* **core:** Require a signed token to accept an invitation ([#42292](https://github.com/n8n-io/n8n/issues/42292)) ([4580f22](https://github.com/n8n-io/n8n/commit/4580f22dc87c9c18aeca70a8a8556c0148ff0621))
+
+
+### Performance Improvements
+
+* **Google Drive Trigger Node:** Read watched item instead of listing changes ([#42454](https://github.com/n8n-io/n8n/issues/42454)) ([caa8c82](https://github.com/n8n-io/n8n/commit/caa8c82fc5fbeeb43dd52a500443690bad9d92a9))
+
+
+## [1.123.89](https://github.com/n8n-io/n8n/compare/n8n@1.123.88...n8n@1.123.89) (2026-10-28)
+
+
+### Bug Fixes
+
+* **Google Drive Node:** Fix infinite pagination loop in v1 API request ([#42124](https://github.com/n8n-io/n8n/issues/42124)) ([3faa762](https://github.com/n8n-io/n8n/commit/3faa762983773a0967ef25f841ee6f0f3784c70b))
+* **MCP Server Trigger Node:** Evict idle sessions to prevent memory leak ([#42120](https://github.com/n8n-io/n8n/issues/42120)) ([54eaf65](https://github.com/n8n-io/n8n/commit/54eaf65b4e48a26f29f441fc8b091575456b6da3))
+
+
+## [1.123.88](https://github.com/n8n-io/n8n/compare/n8n@1.123.87...n8n@1.123.88) (2026-10-26)
+
+
+### Bug Fixes
+
+* **core:** Release the SQLite write lock when the write connection fails to open ([#41918](https://github.com/n8n-io/n8n/issues/41918)) ([01b5e80](https://github.com/n8n-io/n8n/commit/01b5e80adc8fc772b6622808a087234c11caa062))
+* Update certifi to 2026.10.23 in task runner ([#41995](https://github.com/n8n-io/n8n/issues/41995)) ([3012503](https://github.com/n8n-io/n8n/commit/3012503701d9e1243afeb54ba389e924be1a2ec4))
+
+
 ## [1.123.87](https://github.com/n8n-io/n8n/compare/n8n@1.123.86...n8n@1.123.87) (2026-10-23)
 
 

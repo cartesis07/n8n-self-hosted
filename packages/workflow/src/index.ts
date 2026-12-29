@@ -32,6 +32,7 @@ export * from './versioned-node-type';
 export * from './type-validation';
 export * from './result';
 export * from './schemas';
+export * from './generate-schema-from-example';
 export * from './run-execution-data/run-execution-data';
 export { LoggerProxy, NodeHelpers, ObservableObject, TelemetryHelpers };
 export {
@@ -86,6 +87,8 @@ export * from './node-parameters/parameter-type-validation';
 export * from './node-parameters/path-utils';
 export * from './evaluation-helpers';
 export * from './workflow-diff';
+export { decodePathValue, requestPath, requestUrl } from './request-target';
+export type { RequestPath, RequestUrl } from './request-target';
 
 export type {
 	DocMetadata,
